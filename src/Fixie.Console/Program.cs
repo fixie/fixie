@@ -82,17 +82,56 @@ static IEnumerable<string> TestProjects(Options options)
     }
     else
     {
-        var found = false;
+        var currentDirectory = GetCurrentDirectory();
 
-        foreach (var project in EnumerateFiles(GetCurrentDirectory(), "*.*proj"))
+        var projects = EnumerateFiles(currentDirectory, "*.*proj").ToArray();
+
+        if (projects.Length > 0)
         {
-            found = true;
-            yield return project;
+            foreach (var project in projects)
+                yield return project;
+
+            yield break;
         }
 
-        if (!found)
-            throw new CommandLineException("There are no projects in the current directory.");
+        var solutionProjects = SolutionProjects(currentDirectory).ToArray();
+
+        if (solutionProjects.Length > 0)
+        {
+            foreach (var project in solutionProjects)
+                yield return project;
+
+            yield break;
+        }
+
+        throw new CommandLineException("There are no projects in the current directory.");
     }
+}
+
+static IEnumerable<string> SolutionProjects(string directory)
+{
+    var solutionFiles =
+        EnumerateFiles(directory, "*.sln")
+            .Concat(EnumerateFiles(directory, "*.slnx"))
+            .OrderBy(file => file, StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+
+    var projects =
+        solutionFiles
+            .SelectMany(SolutionFile.Projects)
+            .Where(File.Exists)
+            .Distinct()
+            .ToArray();
+
+    var fixieTestProjects =
+        projects
+            .Where(project => TryQueryTarget(project, "_Fixie_GetTargetFrameworks", out _))
+            .ToArray();
+
+    if (fixieTestProjects.Length > 0)
+        return fixieTestProjects;
+
+    return projects.Where(IsTestProject).ToArray();
 }
 
 static string[] GetTargetFrameworks(Options options, string testProject)
@@ -146,8 +185,10 @@ static void Help()
     WriteLine("    project");
     WriteLine("        The name of a test project to run. When this option");
     WriteLine("        is omitted, the project in the current directory is");
-    WriteLine("        assumed. Specify multiple project names or use * wildcards");
-    WriteLine("        to run multiple test projects.");
+    WriteLine("        assumed. If there is no such project, all test projects");
+    WriteLine("        in the solution in the current directory are run. Specify");
+    WriteLine("        multiple project names or use * wildcards to run multiple");
+    WriteLine("        test projects.");
     WriteLine();
     WriteLine("    -c <configuration>");
     WriteLine("    --configuration <configuration>");

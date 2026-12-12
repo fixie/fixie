@@ -4,13 +4,19 @@ namespace Fixie.Console;
 
 static class Shell
 {
-    public static int Run(string executable, string workingDirectory, string[] arguments, IDictionary<string, string>? environmentVariables = null)
+    public static int Run(string executable, string workingDirectory, string[] arguments, IDictionary<string, string>? environmentVariables = null, bool silent = false)
     {
         var startInfo = new ProcessStartInfo(executable, arguments)
         {
             WorkingDirectory = workingDirectory,
             UseShellExecute = false
         };
+
+        if (silent)
+        {
+            startInfo.RedirectStandardOutput = true;
+            startInfo.RedirectStandardError = true;
+        }
 
         if (environmentVariables != null)
             foreach (var pair in environmentVariables)
@@ -27,6 +33,56 @@ static class Shell
 
     public static string[] QueryTarget(string project, string target, string configuration, string targetFramework)
         => QueryTarget(project, target, outputPath => MsBuild(project, target, configuration, targetFramework, outputPath));
+
+    public static bool TryQueryTarget(string project, string target, out string[] output)
+    {
+        var outputPath = Path.GetTempFileName();
+
+        try
+        {
+            if (MsBuild(project, target, outputPath: outputPath, silent: true) != 0)
+            {
+                output = [];
+                return false;
+            }
+
+            output = File.ReadAllLines(outputPath);
+            return true;
+        }
+        finally
+        {
+            File.Delete(outputPath);
+        }
+    }
+
+    public static bool IsTestProject(string project)
+    {
+        var startInfo = new ProcessStartInfo("dotnet")
+        {
+            UseShellExecute = false,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true
+        };
+
+        startInfo.ArgumentList.Add("msbuild");
+        startInfo.ArgumentList.Add(project);
+        startInfo.ArgumentList.Add("/nologo");
+        startInfo.ArgumentList.Add("/verbosity:quiet");
+        startInfo.ArgumentList.Add("/getProperty:IsTestProject");
+
+        using var process = Start(startInfo);
+
+        var outputTask = process.StandardOutput.ReadToEndAsync();
+        var errorTask = process.StandardError.ReadToEndAsync();
+
+        process.WaitForExit();
+
+        var output = outputTask.GetAwaiter().GetResult();
+        errorTask.GetAwaiter().GetResult();
+
+        return process.ExitCode == 0 &&
+               output.Trim().Equals("true", StringComparison.OrdinalIgnoreCase);
+    }
 
     static string[] QueryTarget(string project, string target, Func<string, int> msbuild)
     {
@@ -47,7 +103,7 @@ static class Shell
         }
     }
 
-    static int MsBuild(string project, string target, string? configuration = null, string? targetFramework = null, string? outputPath = null)
+    static int MsBuild(string project, string target, string? configuration = null, string? targetFramework = null, string? outputPath = null, bool silent = false)
     {
         List<string> arguments =
         [
@@ -67,13 +123,28 @@ static class Shell
         if (outputPath != null)
             arguments.Add($"/p:_Fixie_OutputFile={outputPath}");
 
-        return Run("dotnet", workingDirectory: "", arguments.ToArray());
+        return Run("dotnet", workingDirectory: "", arguments.ToArray(), silent: silent);
     }
 
     static int Run(ProcessStartInfo startInfo)
     {
         using var process = Start(startInfo);
-        process.WaitForExit();
+
+        if (startInfo.RedirectStandardOutput)
+        {
+            var outputTask = process.StandardOutput.ReadToEndAsync();
+            var errorTask = process.StandardError.ReadToEndAsync();
+
+            process.WaitForExit();
+
+            outputTask.GetAwaiter().GetResult();
+            errorTask.GetAwaiter().GetResult();
+        }
+        else
+        {
+            process.WaitForExit();
+        }
+
         return process.ExitCode;
     }
 
